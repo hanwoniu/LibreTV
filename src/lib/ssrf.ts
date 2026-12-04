@@ -41,6 +41,16 @@ export function isPrivateIP(ip: string): boolean {
 
 const BLOCKED_HOSTNAMES = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1']);
 
+/**
+ * Cloudflare Workers 运行时检测。
+ * Workers 不实现 Node 的 tls.connect 选项（ALPNProtocols 等），undici 的
+ * buildConnector/Agent 在 Workers 下会抛 ERR_OPTION_NOT_IMPLEMENTED；
+ * 且 Workers 用 Fetch API 直连出网，无需自建 DNS Rebinding 防护。
+ * 检测到 Workers 时：跳过 undici Agent 包装，直接走 Workers 原生 fetch。
+ */
+const IS_CLOUDFLARE_WORKERS =
+  typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
+
 /** URL 字面量校验：协议白名单 + 主机名/字面量 IP 黑名单 */
 export function isValidProxyUrl(urlString: string): boolean {
   try {
@@ -59,6 +69,10 @@ export function isValidProxyUrl(urlString: string): boolean {
 
 /** DNS 解析后校验目标主机名是否解析到内网/保留地址 */
 export async function isBlockedByDNS(urlString: string): Promise<boolean> {
+  // Workers 无 node:dns，且运行时自身限制出网目标，跳过 Node 侧 DNS 校验
+  if (IS_CLOUDFLARE_WORKERS) {
+    return isValidProxyUrl(urlString) ? false : true;
+  }
   try {
     const hostname = stripBrackets(new URL(urlString).hostname);
     if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || hostname.includes(':')) {
@@ -301,6 +315,10 @@ export function installFetchSSRFProtection(): void {
   const g = globalThis as unknown as Record<symbol, boolean>;
   if (g[GLOBAL_FETCH_WRAPPED]) return;
   g[GLOBAL_FETCH_WRAPPED] = true;
+
+  // Cloudflare Workers：undici 的 Agent/buildConnector 不受支持（ALPNProtocols 未实现），
+  // 保留 Workers 原生 fetch 即可正常出网，跳过整层包装。
+  if (IS_CLOUDFLARE_WORKERS) return;
 
   const originalFetch = globalThis.fetch;
 
